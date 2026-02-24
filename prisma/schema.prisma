@@ -1,0 +1,276 @@
+// prisma/schema.prisma
+// StreetFood Platform - Schéma de base de données complet
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== ENUMS ====================
+
+enum Role {
+  CLIENT
+  VENDOR
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING     // Reçue
+  ACCEPTED    // Acceptée
+  PREPARING   // En préparation
+  READY       // Prête
+  DELIVERED   // Livrée/Retirée
+  CANCELLED   // Annulée
+}
+
+enum DeliveryMode {
+  DELIVERY   // Livraison à domicile
+  PICKUP     // Retrait sur place
+}
+
+enum PaymentMethod {
+  CASH_ON_DELIVERY  // Paiement à la livraison
+  STRIPE_TEST       // Paiement Stripe (test)
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+// ==================== MODELS ====================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?   // null si OAuth
+  role          Role      @default(CLIENT)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations NextAuth
+  accounts      Account[]
+  sessions      Session[]
+
+  // Relations app
+  vendorProfile VendorProfile?
+  orders        Order[]
+  reviews       Review[]
+  sentMessages  Message[]     @relation("SentMessages")
+  receivedMessages Message[]  @relation("ReceivedMessages")
+  notifications Notification[]
+
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VendorProfile {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  shopName          String
+  bio               String?
+  city              String
+  neighborhood      String?
+  address           String?  // Adresse approximative pour la carte
+  latitude          Float?
+  longitude         Float?
+  phone             String?
+  whatsapp          String?
+  coverImage        String?
+  avatarImage       String?
+  cuisineTypes      String[] // ["Congo", "Côte d'Ivoire", "Madagascar", ...]
+  isActive          Boolean  @default(true)
+  isVerified        Boolean  @default(false)
+  avgRating         Float?   @default(0)
+  totalReviews      Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dishes  Dish[]
+  orders  Order[]
+
+  @@map("vendor_profiles")
+}
+
+model Dish {
+  id               String   @id @default(cuid())
+  vendorId         String
+  title            String
+  description      String?
+  price            Float    // En centimes ou euros selon implémentation
+  preparationTime  Int      // En minutes
+  portions         Int      @default(1) // Nombre de portions dispo aujourd'hui
+  quantityLeft     Int      @default(0)
+  isSoldOut        Boolean  @default(false)
+  isAvailable      Boolean  @default(true)
+  cuisineType      String   // "Congo", "Côte d'Ivoire", etc.
+  allergens        String[] // ["gluten", "lactose", "arachides", ...]
+  isVegetarian     Boolean  @default(false)
+  isVegan          Boolean  @default(false)
+  isHalal          Boolean  @default(false)
+  avgRating        Float?   @default(0)
+  totalReviews     Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  vendor     VendorProfile @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  photos     DishPhoto[]
+  orderItems OrderItem[]
+  reviews    Review[]
+
+  @@map("dishes")
+}
+
+model DishPhoto {
+  id        String   @id @default(cuid())
+  dishId    String
+  url       String
+  alt       String?
+  isPrimary Boolean  @default(false)
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+
+  dish Dish @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@map("dish_photos")
+}
+
+model Order {
+  id              String        @id @default(cuid())
+  orderNumber     String        @unique // Ex: SF-2024-001
+  userId          String
+  vendorId        String
+  status          OrderStatus   @default(PENDING)
+  deliveryMode    DeliveryMode
+  deliveryAddress String?       // Si livraison
+  pickupTime      DateTime?     // Si retrait
+  deliveryTime    DateTime?     // Si livraison
+  instructions    String?       // Instructions spéciales
+  subtotal        Float
+  deliveryFee     Float         @default(0)
+  total           Float
+  paymentMethod   PaymentMethod @default(CASH_ON_DELIVERY)
+  paymentStatus   PaymentStatus @default(PENDING)
+  stripePaymentId String?       // Si paiement Stripe
+  notes           String?       // Notes interne vendeuse
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user    User          @relation(fields: [userId], references: [id])
+  vendor  VendorProfile @relation(fields: [vendorId], references: [id])
+  items   OrderItem[]
+  reviews Review[]
+
+  @@map("orders")
+}
+
+model OrderItem {
+  id        String   @id @default(cuid())
+  orderId   String
+  dishId    String
+  quantity  Int
+  unitPrice Float    // Prix au moment de la commande (snapshot)
+  total     Float
+  notes     String?
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dish  Dish  @relation(fields: [dishId], references: [id])
+
+  @@map("order_items")
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  userId    String
+  dishId    String?
+  orderId   String?
+  rating    Int      // 1-5
+  comment   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dish  Dish?  @relation(fields: [dishId], references: [id], onDelete: SetNull)
+  order Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@map("reviews")
+}
+
+model Message {
+  id         String   @id @default(cuid())
+  senderId   String
+  receiverId String
+  content    String   @db.Text
+  isRead     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  sender   User @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User @relation("ReceivedMessages", fields: [receiverId], references: [id], onDelete: Cascade)
+
+  @@map("messages")
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  body      String
+  type      String   // "ORDER_UPDATE", "MESSAGE", "REVIEW", etc.
+  data      Json?    // Données supplémentaires (orderId, etc.)
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+model TimeSlot {
+  id        String   @id @default(cuid())
+  vendorId  String
+  dayOfWeek Int      // 0=Dimanche, 1=Lundi, ..., 6=Samedi
+  startTime String   // "12:00"
+  endTime   String   // "14:00"
+  isActive  Boolean  @default(true)
+
+  @@map("time_slots")
+}
